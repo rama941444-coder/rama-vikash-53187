@@ -750,26 +750,26 @@ const MasteryChallenge = ({ userCodeFromSlide2, userCodeFromSlide5 }: MasteryCha
   useEffect(() => {
     const loadLeaderboard = async () => {
       try {
-        // Get all student progress grouped by user
-        const { data: allProgress } = await supabase.from('student_progress').select('user_id, points, question_title');
+        // Aggregated, privacy-safe leaderboard scores (no per-question rows exposed)
+        const { data: allProgress } = await supabase.from('leaderboard_scores' as any).select('user_id, total_points, solved_count');
         const { data: allProfiles } = await supabase.from('leaderboard_profiles').select('id, full_name');
         
         if (allProgress && allProfiles) {
-          const userMap: Record<string, { score: number; solved: Set<string>; name: string; email: string }> = {};
+          const userMap: Record<string, { score: number; solved: number; name: string; email: string }> = {};
           
           for (const profile of allProfiles) {
             if (!profile.id) continue;
-            userMap[profile.id] = { score: 0, solved: new Set(), name: profile.full_name || 'Student', email: '' };
+            userMap[profile.id] = { score: 0, solved: 0, name: profile.full_name || 'Student', email: '' };
           }
           
-          for (const p of allProgress) {
+          for (const p of (allProgress as any[])) {
             if (!userMap[p.user_id]) continue;
-            userMap[p.user_id].score += (p.points || 0);
-            userMap[p.user_id].solved.add(p.question_title);
+            userMap[p.user_id].score += (p.total_points || 0);
+            userMap[p.user_id].solved += (p.solved_count || 0);
           }
           
           const users = Object.entries(userMap)
-            .map(([_, u]) => ({ name: u.name, email: u.email, score: u.score, solved: u.solved.size, streak: Math.min(u.solved.size, 14) }))
+            .map(([_, u]) => ({ name: u.name, email: u.email, score: u.score, solved: u.solved, streak: Math.min(u.solved, 14) }))
             .filter(u => u.score > 0 || u.solved > 0)
             .sort((a, b) => b.score - a.score);
           

@@ -298,6 +298,14 @@ export type Database = {
         }
         Relationships: []
       }
+      leaderboard_scores: {
+        Row: {
+          solved_count: number | null
+          total_points: number | null
+          user_id: string | null
+        }
+        Relationships: []
+      }
       pricing_public: {
         Row: {
           amount: number | null
