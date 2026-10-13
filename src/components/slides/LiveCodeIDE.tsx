@@ -25,6 +25,7 @@ import { readLspFindingsSafe } from '@/lib/lspBridge';
 import { recordSample } from '@/lib/diagnosticsProfiler';
 import { cacheKey, readCache, writeCache, reuseUnchangedLines, cacheStats } from '@/lib/diagnosticsCache';
 import { registerQuickFixProviders, type QuickFixFinding } from '@/lib/quickFixProvider';
+import { unifyDiagnostic, sortDiagnostics, CATEGORY_LABELS, type UnifiedDiagnostic } from '@/lib/diagnosticCategories';
 
 interface LiveCodeIDEProps {
   onAnalysisComplete: (data: any) => void;
