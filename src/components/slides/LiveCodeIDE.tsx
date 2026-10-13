@@ -25,6 +25,7 @@ import { readLspFindingsSafe } from '@/lib/lspBridge';
 import { recordSample } from '@/lib/diagnosticsProfiler';
 import { cacheKey, readCache, writeCache, reuseUnchangedLines, cacheStats } from '@/lib/diagnosticsCache';
 import { registerQuickFixProviders, type QuickFixFinding } from '@/lib/quickFixProvider';
+import { unifyDiagnostic, sortDiagnostics, CATEGORY_LABELS, type UnifiedDiagnostic } from '@/lib/diagnosticCategories';
 
 interface LiveCodeIDEProps {
   onAnalysisComplete: (data: any) => void;
@@ -124,6 +125,23 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
   const activeLanguageName = isAutoDetect(language) ? (detected || 'plaintext') : language;
   findingsRef.current = errors;
   languageNameRef.current = activeLanguageName;
+
+  // Unified diagnostics (master prompt §9): every analyzer's finding normalized
+  // into one shared shape with a stable category for the Live Problems panel.
+  const unifiedDiagnostics = useMemo<UnifiedDiagnostic[]>(
+    () => sortDiagnostics(errors.map((e) => unifyDiagnostic(e, activeLanguageName))),
+    [errors, activeLanguageName],
+  );
+
+  // Click-to-navigate: jump the Monaco editor to a diagnostic's exact range.
+  const navigateToDiagnostic = useCallback((d: UnifiedDiagnostic) => {
+    const editor = monacoEditorRef.current;
+    if (!editor) return;
+    const position = { lineNumber: d.line, column: d.column };
+    editor.revealPositionInCenterIfOutsideViewport(position);
+    editor.setPosition(position);
+    editor.focus();
+  }, []);
 
   // Register Monaco quick fixes + hover explanations for the active language.
   useEffect(() => {
@@ -1887,6 +1905,43 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
                 {warningCount > 0 ? `${warningCount} warning${warningCount !== 1 ? 's' : ''}` : ''}
                 {' '}generated.
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Live Problems Panel — unified diagnostics (new box, additive) */}
+        {unifiedDiagnostics.length > 0 && (
+          <div className="bg-[#0d1117] border-2 border-sky-500/40 rounded-xl overflow-hidden shadow-lg shadow-sky-500/10">
+            <div className="flex items-center justify-between px-4 py-2.5 bg-gradient-to-r from-sky-900/40 to-[#0d1117] border-b border-sky-500/30">
+              <span className="text-sm font-bold text-sky-400 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4" />
+                Live Problems ({unifiedDiagnostics.length})
+              </span>
+              <span className="text-xs text-sky-300/70">
+                {activeLanguageName} • click a row to jump to the line
+              </span>
+            </div>
+            <div className="max-h-[220px] overflow-y-auto divide-y divide-gray-800/60">
+              {unifiedDiagnostics.map((d, i) => (
+                <button
+                  key={`${d.line}:${d.column}:${i}`}
+                  onClick={() => navigateToDiagnostic(d)}
+                  className="w-full text-left px-4 py-2 hover:bg-sky-500/5 flex items-start gap-3 font-mono text-xs"
+                >
+                  <span className={d.severity === 'error' ? 'text-red-400' : 'text-yellow-400'}>
+                    {d.severity === 'error' ? '✖' : '⚠'}
+                  </span>
+                  <span className="text-gray-500 shrink-0">{d.line}:{d.column}</span>
+                  <span className="bg-sky-500/15 text-sky-300 px-1.5 py-0.5 rounded shrink-0">
+                    {CATEGORY_LABELS[d.category]}
+                  </span>
+                  <span className="text-gray-300 flex-1">
+                    {d.message}
+                    {d.explanation && <span className="block text-gray-500 mt-0.5">💡 {d.explanation}</span>}
+                  </span>
+                  <span className="text-gray-600 shrink-0">{d.source}</span>
+                </button>
+              ))}
             </div>
           </div>
         )}

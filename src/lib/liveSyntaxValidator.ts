@@ -103,6 +103,8 @@ function needsCSemicolon(trimmed: string, nextTrimmed: string): boolean {
   if (/^[A-Za-z_][\w:\s*&*<>~,]+\s+[A-Za-z_]\w*\s*\([^;]*\)\s*(?:const\s*)?(?:\{|$)/.test(trimmed)) return false;
   if (nextTrimmed === '{' && /^[A-Za-z_][\w:\s*&*<>~,]+\s+[A-Za-z_]\w*\s*\([^;]*\)\s*$/.test(trimmed)) return false;
   if (/^(return|break|continue|goto|throw)\b/.test(trimmed)) return true;
+  // Stream / shift expression statements: std::cout << "hi", cin >> x, etc.
+  if (/^[A-Za-z_][\w:.]*\s*(<<|>>)\s*.+[^;{}:]$/.test(trimmed)) return true;
   if (/(\+\+|--)$/.test(trimmed)) return true;
   if (/(^|[^=!<>])=(?!=)|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|<<=|>>=/.test(trimmed)) return true;
   if (/^(?:const\s+|static\s+|extern\s+|register\s+|volatile\s+|unsigned\s+|signed\s+|long\s+|short\s+|struct\s+\w+\s+|enum\s+\w+\s+|union\s+\w+\s+)*(?:void|char|short|int|long|float|double|signed|unsigned|size_t|bool|FILE|auto|[A-Za-z_]\w*(?:::\w+)?(?:\s*[<*][^;=(){}]*[>*])?)\s+[A-Za-z_*&\s][\w*&\s]*(?:\[[^\]]*\])?\s*(?:$|,)/.test(trimmed)) return true;
@@ -250,6 +252,13 @@ export function validateLive(code: string, language: string): LiveError[] {
         return null;
       }, out);
 
+      // Incomplete expression: line ends with a dangling operator (int x = )
+      if (/[=+\-*/%&|^<>?]\s*$/.test(codeOnly.trim()) && !/\/[*/]\s*$/.test(codeOnly.trim()) && !/^\s*#/.test(codeOnly.trim())) {
+        push(out, lineNum, line.length || 1, 1,
+          'Incomplete expression — statement ends with a dangling operator.',
+          'SyntaxError', 'error', line, 'Complete the right-hand side of the expression.');
+      }
+
       const nextTrimmed = (lines[li + 1] || '').trim();
       if (needsCSemicolon(codeOnly.trim(), nextTrimmed)) {
         push(out, lineNum, line.length || 1, 1,
@@ -281,6 +290,12 @@ export function validateLive(code: string, language: string): LiveError[] {
 
     // Rule C — Java / C# casing + missing semicolon
     if (fam === 'jvm') {
+      // Incomplete expression: dangling operator at end of line (int x = )
+      if (/[=+\-*/%&|^<>?]\s*$/.test(trimmed) && !/^\s*\/\//.test(trimmed)) {
+        push(out, lineNum, line.length || 1, 1,
+          'Incomplete expression — statement ends with a dangling operator.',
+          'SyntaxError', 'error', line, 'Complete the right-hand side of the expression.');
+      }
       scan(line, lineNum, /\b(string|integer|boolean|character|double|float|long|short|byte|object)\s+[A-Za-z_]\w*\s*[=;)]/, (m) => {
         const tok = m[1];
         const cap = tok[0].toUpperCase() + tok.slice(1);
@@ -305,6 +320,18 @@ export function validateLive(code: string, language: string): LiveError[] {
 
     // Rule D — JS / TS / web casing
     if (fam === 'js') {
+      // TypeScript literal type mismatch: const n: number = "hello"
+      scan(line, lineNum, /\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*:\s*(number|string|boolean)\s*=\s*("[^"]*"|'[^']*'|`[^`]*`|-?\d+(?:\.\d+)?|true|false)/, (m) => {
+        const declared = m[2];
+        const literal = m[3];
+        const actual = /^["'`]/.test(literal) ? 'string' : /^(true|false)$/.test(literal) ? 'boolean' : 'number';
+        if (actual === declared) return null;
+        return {
+          msg: `Type '${actual}' is not assignable to type '${declared}'.`,
+          type: 'TypeMismatch',
+          suggestion: `Change the annotation to '${actual}' or assign a ${declared} value.`,
+        };
+      }, out);
       scan(line, lineNum, /\b(Const|CONST|Let|LET|Var|VAR|Function|FUNCTION|Return|RETURN|If|IF|Else|ELSE|For|FOR|While|WHILE|Class|CLASS|New|NEW|This|THIS|Async|ASYNC|Await|AWAIT|Import|IMPORT|Export|EXPORT|TRUE|FALSE|NULL|UNDEFINED)\b/, (m) => {
         const tok = m[0];
         const lower = tok.toLowerCase();
