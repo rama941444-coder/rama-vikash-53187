@@ -321,7 +321,7 @@ export function validateLive(code: string, language: string): LiveError[] {
     // Rule D — JS / TS / web casing
     if (fam === 'js') {
       // TypeScript literal type mismatch: const n: number = "hello"
-      scan(line, lineNum, /\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*:\s*(number|string|boolean)\s*=\s*("[^"]*"|'[^']*'|`[^`]*`|-?\d+(?:\.\d+)?|true|false)\b?/, (m) => {
+      scan(line, lineNum, /\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*:\s*(number|string|boolean)\s*=\s*("[^"]*"|'[^']*'|`[^`]*`|-?\d+(?:\.\d+)?|true|false)/, (m) => {
         const declared = m[2];
         const literal = m[3];
         const actual = /^["'`]/.test(literal) ? 'string' : /^(true|false)$/.test(literal) ? 'boolean' : 'number';
