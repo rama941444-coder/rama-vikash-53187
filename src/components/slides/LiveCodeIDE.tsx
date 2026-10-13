@@ -126,6 +126,23 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
   findingsRef.current = errors;
   languageNameRef.current = activeLanguageName;
 
+  // Unified diagnostics (master prompt §9): every analyzer's finding normalized
+  // into one shared shape with a stable category for the Live Problems panel.
+  const unifiedDiagnostics = useMemo<UnifiedDiagnostic[]>(
+    () => sortDiagnostics(errors.map((e) => unifyDiagnostic(e, activeLanguageName))),
+    [errors, activeLanguageName],
+  );
+
+  // Click-to-navigate: jump the Monaco editor to a diagnostic's exact range.
+  const navigateToDiagnostic = useCallback((d: UnifiedDiagnostic) => {
+    const editor = monacoEditorRef.current;
+    if (!editor) return;
+    const position = { lineNumber: d.line, column: d.column };
+    editor.revealPositionInCenterIfOutsideViewport(position);
+    editor.setPosition(position);
+    editor.focus();
+  }, []);
+
   // Register Monaco quick fixes + hover explanations for the active language.
   useEffect(() => {
     const monaco = monacoNsRef.current;
