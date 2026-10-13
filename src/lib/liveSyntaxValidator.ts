@@ -290,6 +290,12 @@ export function validateLive(code: string, language: string): LiveError[] {
 
     // Rule C — Java / C# casing + missing semicolon
     if (fam === 'jvm') {
+      // Incomplete expression: dangling operator at end of line (int x = )
+      if (/[=+\-*/%&|^<>?]\s*$/.test(trimmed) && !/^\s*\/\//.test(trimmed)) {
+        push(out, lineNum, line.length || 1, 1,
+          'Incomplete expression — statement ends with a dangling operator.',
+          'SyntaxError', 'error', line, 'Complete the right-hand side of the expression.');
+      }
       scan(line, lineNum, /\b(string|integer|boolean|character|double|float|long|short|byte|object)\s+[A-Za-z_]\w*\s*[=;)]/, (m) => {
         const tok = m[1];
         const cap = tok[0].toUpperCase() + tok.slice(1);
@@ -314,6 +320,18 @@ export function validateLive(code: string, language: string): LiveError[] {
 
     // Rule D — JS / TS / web casing
     if (fam === 'js') {
+      // TypeScript literal type mismatch: const n: number = "hello"
+      scan(line, lineNum, /\b(?:const|let|var)\s+([A-Za-z_]\w*)\s*:\s*(number|string|boolean)\s*=\s*("[^"]*"|'[^']*'|`[^`]*`|-?\d+(?:\.\d+)?|true|false)\b?/, (m) => {
+        const declared = m[2];
+        const literal = m[3];
+        const actual = /^["'`]/.test(literal) ? 'string' : /^(true|false)$/.test(literal) ? 'boolean' : 'number';
+        if (actual === declared) return null;
+        return {
+          msg: `Type '${actual}' is not assignable to type '${declared}'.`,
+          type: 'TypeMismatch',
+          suggestion: `Change the annotation to '${actual}' or assign a ${declared} value.`,
+        };
+      }, out);
       scan(line, lineNum, /\b(Const|CONST|Let|LET|Var|VAR|Function|FUNCTION|Return|RETURN|If|IF|Else|ELSE|For|FOR|While|WHILE|Class|CLASS|New|NEW|This|THIS|Async|ASYNC|Await|AWAIT|Import|IMPORT|Export|EXPORT|TRUE|FALSE|NULL|UNDEFINED)\b/, (m) => {
         const tok = m[0];
         const lower = tok.toLowerCase();
