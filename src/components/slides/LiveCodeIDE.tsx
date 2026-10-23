@@ -26,6 +26,7 @@ import { recordSample } from '@/lib/diagnosticsProfiler';
 import { cacheKey, readCache, writeCache, reuseUnchangedLines, cacheStats } from '@/lib/diagnosticsCache';
 import { registerQuickFixProviders, type QuickFixFinding } from '@/lib/quickFixProvider';
 import { unifyDiagnostic, sortDiagnostics, CATEGORY_LABELS, type UnifiedDiagnostic } from '@/lib/diagnosticCategories';
+import { canRunLocally, runLocally, extractErrorLine } from '@/lib/localRuntime';
 
 interface LiveCodeIDEProps {
   onAnalysisComplete: (data: any) => void;
@@ -128,9 +129,11 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
 
   // Unified diagnostics (master prompt §9): every analyzer's finding normalized
   // into one shared shape with a stable category for the Live Problems panel.
+  const [runtimeFindings, setRuntimeFindings] = useState<any[]>([]);
+  useEffect(() => { setRuntimeFindings([]); }, [code]);
   const unifiedDiagnostics = useMemo<UnifiedDiagnostic[]>(
-    () => sortDiagnostics(errors.map((e) => unifyDiagnostic(e, activeLanguageName))),
-    [errors, activeLanguageName],
+    () => sortDiagnostics([...errors, ...runtimeFindings].map((e) => unifyDiagnostic(e, activeLanguageName))),
+    [errors, runtimeFindings, activeLanguageName],
   );
 
   // Click-to-navigate: jump the Monaco editor to a diagnostic's exact range.
@@ -1449,8 +1452,22 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
     setIsAnalyzing(true);
     const startTime = performance.now();
 
+    // Real offline runtime (Web Worker) for JavaScript / TypeScript
+    if (canRunLocally(activeLanguageName)) {
+      try {
+        const r = await runLocally(code, activeLanguageName);
+        const errText = [r.stderr, r.error?.message].filter(Boolean).join('\n');
+        setExecutionResult({ output: r.stdout || (r.error ? '' : 'No output'), error: r.error ? errText : undefined, executionTime: r.ms });
+        setRuntimeFindings(r.error ? [{ line: r.error.line || extractErrorLine(errText) || 1, column: 1, message: r.error.message, severity: 'error', type: 'Runtime Error', source: 'runtime (local)' }] : []);
+        toast({ title: r.error ? "⚠️ Runtime Error" : "✅ Execution Complete", description: `Ran offline in ${r.ms.toFixed(1)}ms` });
+      } finally { setIsAnalyzing(false); }
+      return;
+    }
+
     try {
       const result = await executeCodeViaAI(code, language, '');
+      const errMsg = result?.hasError ? String(result?.errorMessage || 'Compilation error') : '';
+      setRuntimeFindings(errMsg ? [{ line: extractErrorLine(errMsg) || 1, column: 1, message: errMsg.split('\n')[0].slice(0, 300), severity: 'error', type: 'Runtime Error', source: 'runtime' }] : []);
       const executionTime = performance.now() - startTime;
 
       if (result?.requiresInput) {
