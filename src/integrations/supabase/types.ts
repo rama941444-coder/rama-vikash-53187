@@ -26,6 +26,7 @@ export type Database = {
           target_table: string
           user_agent: string | null
         }
+        ComputedFields: never
         Insert: {
           action: string
           admin_user_id: string
@@ -59,6 +60,7 @@ export type Database = {
           usage_count: number
           user_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           device_fingerprint?: string | null
@@ -91,6 +93,7 @@ export type Database = {
           updated_at: string
           upi_id: string | null
         }
+        ComputedFields: never
         Insert: {
           admin_name?: string | null
           admin_phone?: string | null
@@ -131,6 +134,7 @@ export type Database = {
           phone: string | null
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           city?: string | null
@@ -168,6 +172,7 @@ export type Database = {
           solved_at: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           company: string
           created_at?: string | null
@@ -213,6 +218,7 @@ export type Database = {
           user_id: string
           user_phone: string
         }
+        ComputedFields: never
         Insert: {
           amount: number
           created_at?: string
@@ -258,6 +264,7 @@ export type Database = {
           role: Database["public"]["Enums"]["app_role"]
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -282,6 +289,7 @@ export type Database = {
           full_name: string | null
           id: string | null
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           city?: string | null
@@ -304,6 +312,7 @@ export type Database = {
           total_points: number | null
           user_id: string | null
         }
+        ComputedFields: never
         Relationships: []
       }
       pricing_public: {
@@ -316,6 +325,7 @@ export type Database = {
           plan_type: string | null
           updated_at: string | null
         }
+        ComputedFields: never
         Insert: {
           amount?: number | null
           created_at?: string | null
