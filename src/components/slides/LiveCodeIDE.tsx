@@ -26,7 +26,13 @@ import { recordSample } from '@/lib/diagnosticsProfiler';
 import { cacheKey, readCache, writeCache, reuseUnchangedLines, cacheStats } from '@/lib/diagnosticsCache';
 import { registerQuickFixProviders, type QuickFixFinding } from '@/lib/quickFixProvider';
 import { unifyDiagnostic, sortDiagnostics, CATEGORY_LABELS, type UnifiedDiagnostic } from '@/lib/diagnosticCategories';
-import { canRunLocally, runLocally, extractErrorLine } from '@/lib/localRuntime';
+import {
+  canRunLocally,
+  runLocally,
+  canRunWithOfflineCompiler,
+  runWithOfflineCompiler,
+  parseRuntimeDiagnostics,
+} from '@/lib/localRuntime';
 
 interface LiveCodeIDEProps {
   onAnalysisComplete: (data: any) => void;
@@ -49,6 +55,9 @@ interface CodeError {
 interface ExecutionResult {
   output: string;
   error?: string;
+  stderr?: string;
+  exitCode?: number;
+  engine?: string;
   executionTime?: number;
 }
 
@@ -69,6 +78,8 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
   const [code, setCode] = useState(persistedCode);
   const [language, setLanguage] = useState('Auto-Detect');
   const [errors, setErrors] = useState<CodeError[]>([]);
+  const [runtimeFindings, setRuntimeFindings] = useState<CodeError[]>([]);
+  const externalFindings = useMemo(() => [...errors, ...runtimeFindings], [errors, runtimeFindings]);
   const [correctedCode, setCorrectedCode] = useState('');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [isDetecting, setIsDetecting] = useState(false);
@@ -112,7 +123,7 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
     monacoRef: monacoNsRef,
     owner: 'slide5-live',
     readyKey: monacoReadyKey,
-    externalFindings: errors,
+    externalFindings,
   });
 
   // Sync with persisted code
@@ -129,8 +140,7 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
 
   // Unified diagnostics (master prompt §9): every analyzer's finding normalized
   // into one shared shape with a stable category for the Live Problems panel.
-  const [runtimeFindings, setRuntimeFindings] = useState<any[]>([]);
-  useEffect(() => { setRuntimeFindings([]); }, [code]);
+  useEffect(() => { setRuntimeFindings([]); }, [code, activeLanguageName]);
   const unifiedDiagnostics = useMemo<UnifiedDiagnostic[]>(
     () => sortDiagnostics([...errors, ...runtimeFindings].map((e) => unifyDiagnostic(e, activeLanguageName))),
     [errors, runtimeFindings, activeLanguageName],
@@ -1364,6 +1374,64 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
     return data;
   };
 
+  const runSupportedLocally = async (stdin: string): Promise<boolean> => {
+    const usesWorker = canRunLocally(activeLanguageName);
+    const usesBrowserCompiler = canRunWithOfflineCompiler(activeLanguageName);
+    if (!usesWorker && !usesBrowserCompiler) return false;
+
+    const started = performance.now();
+    const source = usesWorker ? 'runtime (local worker)' : 'runtime (offline compiler)';
+    try {
+      let stdout = '';
+      let stderr = '';
+      let failure = '';
+      let exitCode = 0;
+      let engine = 'JavaScript worker';
+      let executionTime = 0;
+
+      if (usesWorker) {
+        const result = await runLocally(code, activeLanguageName, stdin);
+        stdout = result.stdout;
+        stderr = result.stderr;
+        failure = result.error?.message || '';
+        exitCode = result.error ? 1 : 0;
+        engine = 'browser worker';
+        executionTime = result.ms;
+      } else {
+        const result = await runWithOfflineCompiler(code, activeLanguageName, stdin);
+        stdout = result.stdout;
+        stderr = result.stderr;
+        failure = result.error || '';
+        exitCode = result.exitCode;
+        engine = result.engine;
+        executionTime = result.durationMs;
+      }
+
+      const errorText = [stderr, failure].filter(Boolean).join('\n');
+      const failed = exitCode !== 0 || Boolean(failure);
+      const findings = parseRuntimeDiagnostics(errorText, activeLanguageName, `runtime (${engine})`, failed);
+      setRuntimeFindings(findings);
+      setExecutionResult({
+        output: stdout || (failed ? '' : 'No output'),
+        error: failed ? errorText || `Program exited with code ${exitCode}.` : undefined,
+        stderr: stderr || undefined,
+        exitCode,
+        engine,
+        executionTime,
+      });
+      toast({
+        title: failed ? 'Runtime Error' : 'Execution Complete',
+        description: `${engine} • ${executionTime.toFixed(1)}ms${failed ? ' • see Live Problems' : ' • local run'}`,
+      });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      setRuntimeFindings(parseRuntimeDiagnostics(message, activeLanguageName, source, true));
+      setExecutionResult({ output: '', error: message, stderr: message, exitCode: 1, engine: 'offline runtime', executionTime: performance.now() - started });
+      toast({ title: 'Local runtime unavailable', description: message, variant: 'destructive' });
+    }
+    return true;
+  };
+
   // Analyze complexity via AI
   const analyzeComplexity = async () => {
     if (!code.trim()) return;
@@ -1408,21 +1476,33 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
     const startTime = performance.now();
 
     try {
+      if (await runSupportedLocally(userInput)) {
+        analyzeComplexity();
+        return;
+      }
+
       const result = await executeCodeViaAI(code, language, userInput);
       const executionTime = performance.now() - startTime;
+      const errorText = result?.hasError ? String(result?.errorMessage || 'Compilation error') : '';
+      setRuntimeFindings(parseRuntimeDiagnostics(errorText, activeLanguageName, 'runtime (online runner)', Boolean(errorText)));
 
       setExecutionResult({
         output: result?.hasError ? '' : (result?.output || 'No output'),
-        error: result?.hasError ? (result?.errorMessage || 'Compilation error') : undefined,
-        executionTime
+        error: errorText || undefined,
+        stderr: errorText || undefined,
+        exitCode: result?.hasError ? 1 : 0,
+        engine: 'online runner',
+        executionTime,
       });
       analyzeComplexity();
       toast({
         title: result?.hasError ? "⚠️ Compilation Error" : "✅ Execution Complete",
         description: result?.hasError ? "Check errors in output" : `Executed in ${executionTime.toFixed(2)}ms`,
       });
-    } catch (error: any) {
-      setExecutionResult({ output: '', error: error.message || 'Execution failed', executionTime: 0 });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      setRuntimeFindings(parseRuntimeDiagnostics(message, activeLanguageName, 'runtime (online runner)', true));
+      setExecutionResult({ output: '', error: message, stderr: message, exitCode: 1, engine: 'online runner', executionTime: 0 });
     } finally {
       setIsAnalyzing(false);
     }
@@ -1452,22 +1532,15 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
     setIsAnalyzing(true);
     const startTime = performance.now();
 
-    // Real offline runtime (Web Worker) for JavaScript / TypeScript
-    if (canRunLocally(activeLanguageName)) {
-      try {
-        const r = await runLocally(code, activeLanguageName);
-        const errText = [r.stderr, r.error?.message].filter(Boolean).join('\n');
-        setExecutionResult({ output: r.stdout || (r.error ? '' : 'No output'), error: r.error ? errText : undefined, executionTime: r.ms });
-        setRuntimeFindings(r.error ? [{ line: r.error.line || extractErrorLine(errText) || 1, column: 1, message: r.error.message, severity: 'error', type: 'Runtime Error', source: 'runtime (local)' }] : []);
-        toast({ title: r.error ? "⚠️ Runtime Error" : "✅ Execution Complete", description: `Ran offline in ${r.ms.toFixed(1)}ms` });
-      } finally { setIsAnalyzing(false); }
-      return;
-    }
-
     try {
+      if (await runSupportedLocally('')) {
+        analyzeComplexity();
+        return;
+      }
+
       const result = await executeCodeViaAI(code, language, '');
       const errMsg = result?.hasError ? String(result?.errorMessage || 'Compilation error') : '';
-      setRuntimeFindings(errMsg ? [{ line: extractErrorLine(errMsg) || 1, column: 1, message: errMsg.split('\n')[0].slice(0, 300), severity: 'error', type: 'Runtime Error', source: 'runtime' }] : []);
+      setRuntimeFindings(parseRuntimeDiagnostics(errMsg, activeLanguageName, 'runtime (online runner)', Boolean(errMsg)));
       const executionTime = performance.now() - startTime;
 
       if (result?.requiresInput) {
@@ -1476,6 +1549,7 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
         setUserInput('');
         setExecutionResult({
           output: (result.inputPrompt || 'Program requires input...') + '\n> Enter input below:',
+          engine: 'online runner',
           executionTime
         });
         setTimeout(() => inputRef.current?.focus(), 100);
@@ -1484,7 +1558,10 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
 
       setExecutionResult({
         output: result?.hasError ? '' : (result?.output || 'No output'),
-        error: result?.hasError ? (result?.errorMessage || 'Compilation error') : undefined,
+        error: errMsg || undefined,
+        stderr: errMsg || undefined,
+        exitCode: result?.hasError ? 1 : 0,
+        engine: 'online runner',
         executionTime
       });
       analyzeComplexity();
@@ -1492,8 +1569,10 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
         title: result?.hasError ? "⚠️ Compilation Error" : "✅ Execution Complete",
         description: result?.hasError ? "Check errors below" : `Executed in ${executionTime.toFixed(2)}ms`,
       });
-    } catch (error: any) {
-      setExecutionResult({ output: '', error: error.message || 'Unknown execution error', executionTime: 0 });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      setRuntimeFindings(parseRuntimeDiagnostics(message, activeLanguageName, 'runtime (online runner)', true));
+      setExecutionResult({ output: '', error: message, stderr: message, exitCode: 1, engine: 'online runner', executionTime: 0 });
     } finally {
       setIsAnalyzing(false);
     }
@@ -1742,14 +1821,19 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
           </div>
           <div className="p-4 max-h-[400px] overflow-y-auto">
             {executionResult?.error ? (
-              <div className="text-red-400 font-mono text-sm whitespace-pre-wrap">
+                <div className="text-red-400 font-mono text-sm whitespace-pre-wrap">
                 <div className="flex items-center gap-2 mb-2 text-red-500 font-bold">
                   <AlertCircle className="w-4 h-4" />
-                  Compilation Error:
+                  Execution Error:
                 </div>
                 <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 mt-1">
                   {executionResult.error}
                 </div>
+                  {executionResult.output && (
+                    <pre className="mt-3 rounded-lg border border-sky-500/20 bg-[#0d1117] p-3 text-sky-100 whitespace-pre-wrap">
+                      {executionResult.output}
+                    </pre>
+                  )}
               </div>
             ) : (
               <div>
@@ -1792,11 +1876,19 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
 {executionResult?.output}
                     </pre>
                     <div className="text-xs text-sky-500/60 font-mono mt-3 pt-2 border-t border-sky-500/10">
-                      Process exited with code 0 • {executionResult?.executionTime?.toFixed(2)}ms
+                      Process exited with code {executionResult?.exitCode ?? (executionResult?.error ? 1 : 0)}
+                      {executionResult?.engine ? ` • ${executionResult.engine}` : ''}
+                      {executionResult?.executionTime ? ` • ${executionResult.executionTime.toFixed(2)}ms` : ''}
                     </div>
                   </div>
                 )}
               </div>
+            )}
+
+            {!executionResult?.error && executionResult?.stderr && (
+              <pre className="mt-3 rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-3 text-yellow-200 font-mono text-xs whitespace-pre-wrap">
+                stderr:\n{executionResult.stderr}
+              </pre>
             )}
             
             {/* Input prompt with blinking cursor */}
@@ -1927,7 +2019,7 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
         )}
 
         {/* Live Problems Panel — unified diagnostics (new box, additive) */}
-        {unifiedDiagnostics.length > 0 && (
+        {(unifiedDiagnostics.length > 0 || executionResult) && (
           <div className="bg-[#0d1117] border-2 border-sky-500/40 rounded-xl overflow-hidden shadow-lg shadow-sky-500/10">
             <div className="flex items-center justify-between px-4 py-2.5 bg-gradient-to-r from-sky-900/40 to-[#0d1117] border-b border-sky-500/30">
               <span className="text-sm font-bold text-sky-400 flex items-center gap-2">
@@ -1938,6 +2030,29 @@ const LiveCodeIDE = ({ onAnalysisComplete, persistedCode = '', onCodeChange }: L
                 {activeLanguageName} • click a row to jump to the line
               </span>
             </div>
+            {executionResult && (
+              <div className="border-b border-sky-500/20 px-4 py-3 font-mono text-xs">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-sky-300">
+                  <span className="font-bold">Last run</span>
+                  <span>
+                    {executionResult.engine || 'online runner'} · exit {executionResult.exitCode ?? (executionResult.error ? 1 : 0)}
+                    {executionResult.executionTime ? ` · ${executionResult.executionTime.toFixed(1)}ms` : ''}
+                  </span>
+                </div>
+                <div className="mb-1 text-sky-500">stdout</div>
+                <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded border border-sky-500/15 bg-black/20 p-2 text-gray-200">
+                  {executionResult.output || 'No output'}
+                </pre>
+                {(executionResult.stderr || executionResult.error) && (
+                  <>
+                    <div className="mb-1 mt-2 text-red-400">stderr</div>
+                    <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded border border-red-500/15 bg-red-500/5 p-2 text-red-200">
+                      {executionResult.stderr || executionResult.error}
+                    </pre>
+                  </>
+                )}
+              </div>
+            )}
             <div className="max-h-[220px] overflow-y-auto divide-y divide-gray-800/60">
               {unifiedDiagnostics.map((d, i) => (
                 <button

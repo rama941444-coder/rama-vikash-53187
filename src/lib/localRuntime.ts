@@ -104,7 +104,10 @@ export function parseRuntimeDiagnostics(
   const javaStackLine = [...text.matchAll(/\bat\s+[\w.$]+\([^():]+:(\d+)\)/g)].at(-1)?.[1];
   if (pythonTraceLines.length || javaStackLine) {
     const line = Number(pythonTraceLines.at(-1)?.[1] || javaStackLine || extractErrorLine(text) || 1);
-    const finalMessage = text.split(/\r?\n/).reverse().find((row) => row.trim() && !/^\^+$/.test(row.trim()))?.trim() || 'Execution failed';
+    const rows = text.split(/\r?\n/).map((row) => row.trim()).filter((row) => row && !/^\^+$/.test(row));
+    const finalMessage = javaStackLine
+      ? rows.find((row) => /(?:Exception|Error)(?::|\s|$)/.test(row)) || rows[0] || 'Execution failed'
+      : rows.at(-1) || 'Execution failed';
     const isSyntax = /syntaxerror|indentationerror|expected|parse/i.test(finalMessage);
     add(line, 1, 'error', finalMessage, isSyntax ? 'Syntax Error' : 'Runtime Error');
   }
